@@ -1,0 +1,280 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const vm = require("node:vm");
+const test = require("node:test");
+const { readDatabase, validateDatabase } = require("../scripts/validate-jan-sewa-data");
+const { prepareReviewPullRequest } = require("../scripts/prepare-jan-sewa-review-pr");
+const { validateReviewChanges } = require("../scripts/validate-jan-sewa-review");
+
+const sourceDatabase = readDatabase();
+const ntaSource = sourceDatabase.sources.sources.find(source => source.id === "nta");
+
+function pendingCandidate() {
+  return {
+    id: "nta-test-pending-candidate",
+    category: "admit-cards",
+    title: "Test-only admit card notice",
+    summary: null,
+    department: ntaSource.organizationName,
+    sourceId: ntaSource.id,
+    sourceName: ntaSource.organizationName,
+    officialUrl: ntaSource.officialUrl,
+    notificationUrl: "https://nta.ac.in/Download/Notice/test-candidate.pdf",
+    applyUrl: null,
+    publishedAt: null,
+    startDate: null,
+    lastDate: null,
+    verificationStatus: "pending",
+    verifiedAt: null,
+    updatedAt: "2026-12-09",
+    lifecycleStatus: "active",
+    status: "pending"
+  };
+}
+
+function createWorkspace(t, { published = [], pending = [] } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-approval-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, "data");
+  const hiddenDataDir = path.join(root, ".github", "data");
+  const monitorDir = path.join(root, "monitor");
+  const outputDir = path.join(root, "review");
+  fs.mkdirSync(dataDir);
+  fs.mkdirSync(hiddenDataDir, { recursive: true });
+  fs.mkdirSync(monitorDir);
+
+  const database = JSON.parse(JSON.stringify(sourceDatabase));
+  database.published.notices = published;
+  database.pending.pending = pending;
+  fs.writeFileSync(path.join(dataDir, "jan-sewa-notices.json"), JSON.stringify(database.published));
+  fs.writeFileSync(path.join(dataDir, "jan-sewa-sources.json"), JSON.stringify(database.sources));
+  fs.writeFileSync(
+    path.join(hiddenDataDir, "jan-sewa-pending.json"),
+    JSON.stringify(database.pending)
+  );
+  return { root, dataDir, monitorDir, outputDir, hiddenDataDir };
+}
+
+function writeMonitorQueue(workspace, pending) {
+  fs.writeFileSync(
+    path.join(workspace.monitorDir, "jan-sewa-pending.json"),
+    JSON.stringify({ schemaVersion: 1, pending })
+  );
+}
+
+function prepare(workspace) {
+  return prepareReviewPullRequest({
+    dataDir: workspace.dataDir,
+    monitorDir: workspace.monitorDir,
+    outputDir: workspace.outputDir,
+    repositoryRoot: workspace.root
+  });
+}
+
+test("valid discoveries prepare a detailed review PR without changing the public feed", t => {
+  const workspace = createWorkspace(t);
+  const candidate = pendingCandidate();
+  writeMonitorQueue(workspace, [candidate]);
+
+  const result = prepare(workspace);
+  const body = fs.readFileSync(
+    path.join(workspace.outputDir, "jan-sewa-review-pr-body.md"),
+    "utf8"
+  );
+  const publicFeed = JSON.parse(fs.readFileSync(
+    path.join(workspace.dataDir, "jan-sewa-notices.json"),
+    "utf8"
+  ));
+  const privateQueue = JSON.parse(fs.readFileSync(
+    path.join(workspace.hiddenDataDir, "jan-sewa-pending.json"),
+    "utf8"
+  ));
+
+  assert.equal(result.hasChanges, true);
+  assert.equal(result.discoveryCount, 1);
+  assert.equal(privateQueue.pending[0].status, "pending");
+  assert.equal(publicFeed.notices.length, 0);
+  assert.match(body, /Review and publication/);
+  assert.match(body, /Admit Cards/);
+  assert.match(body, /Test-only admit card notice/);
+  assert.match(body, /National Testing Agency/);
+  assert.match(body, /https:\/\/nta\.ac\.in\//);
+  assert.match(body, /test-candidate\.pdf/);
+  assert.match(body, /Not provided by source/);
+  assert.match(body, /Verification limitations/);
+  assert.match(body, /\*\*PASS\*\*/);
+});
+
+test("existing pending discoveries are deduplicated and do not produce another PR", t => {
+  const candidate = pendingCandidate();
+  const workspace = createWorkspace(t, { pending: [candidate] });
+  writeMonitorQueue(workspace, [candidate]);
+
+  const result = prepare(workspace);
+
+  assert.equal(result.hasChanges, false);
+  assert.equal(result.status, "no_changes");
+  assert.equal(fs.existsSync(path.join(workspace.outputDir, "jan-sewa-review-pr-body.md")), false);
+});
+
+test("invalid discoveries are rejected before PR preparation", t => {
+  const workspace = createWorkspace(t);
+  writeMonitorQueue(workspace, [{ ...pendingCandidate(), category: "scholarships" }]);
+
+  assert.throws(() => prepare(workspace), /failed validation/);
+});
+
+test("empty discovery does not create an empty review PR", t => {
+  const workspace = createWorkspace(t);
+  writeMonitorQueue(workspace, []);
+
+  const result = prepare(workspace);
+
+  assert.equal(result.hasChanges, false);
+  assert.equal(result.discoveryCount, 0);
+  assert.equal(fs.existsSync(path.join(workspace.outputDir, "jan-sewa-review-pr-body.md")), false);
+});
+
+test("a simulated merge of a manually promoted notice updates the published JSON", t => {
+  const workspace = createWorkspace(t);
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const candidate = pendingCandidate();
+  const published = {
+    ...candidate,
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+    status: "published"
+  };
+  const currentDatabase = {
+    ...baseDatabase,
+    published: {
+      ...baseDatabase.published,
+      notices: [published]
+    },
+    pending: {
+      ...baseDatabase.pending,
+      pending: []
+    }
+  };
+
+  assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase), []);
+  fs.writeFileSync(
+    path.join(workspace.dataDir, "jan-sewa-notices.json"),
+    JSON.stringify(currentDatabase.published)
+  );
+  fs.writeFileSync(
+    path.join(workspace.hiddenDataDir, "jan-sewa-pending.json"),
+    JSON.stringify(currentDatabase.pending)
+  );
+  assert.deepEqual(validateDatabase(readDatabase(workspace.dataDir)), []);
+  assert.equal(readDatabase(workspace.dataDir).published.notices[0].status, "published");
+});
+
+test("review validation rejects changes to existing approved records", t => {
+  const published = {
+    id: "existing-approved-test",
+    category: "admit-cards",
+    title: "Existing approved test notice",
+    summary: null,
+    department: ntaSource.organizationName,
+    sourceId: ntaSource.id,
+    sourceName: ntaSource.organizationName,
+    officialUrl: ntaSource.officialUrl,
+    notificationUrl: "https://nta.ac.in/Download/Notice/existing-approved-test.pdf",
+    applyUrl: null,
+    publishedAt: "2026-12-08",
+    startDate: null,
+    lastDate: null,
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+    lifecycleStatus: "active",
+    status: "published"
+  };
+  const workspace = createWorkspace(t, { published: [published] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const changedDatabase = JSON.parse(JSON.stringify(baseDatabase));
+  changedDatabase.published.notices[0].title = "Changed approved title";
+
+  const errors = validateReviewChanges(baseDatabase, changedDatabase);
+
+  assert.ok(errors.some(error => error.includes("cannot be modified")));
+});
+
+test("homepage renders a manually promoted notice and filters pending records", async () => {
+  const scriptPath = path.join(__dirname, "..", "js", "jan-sewa-portal.js");
+  const script = fs.readFileSync(scriptPath, "utf8");
+  const approved = {
+    ...pendingCandidate(),
+    title: "Published test admit card",
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    status: "published"
+  };
+  const unapproved = {
+    ...pendingCandidate(),
+    id: "nta-test-unapproved",
+    notificationUrl: "https://nta.ac.in/Download/Notice/test-unapproved.pdf",
+    title: "Unapproved test notice"
+  };
+  const sections = [
+    "Latest Jobs", "Results", "Admit Cards", "Answer Keys", "Admissions", "Online Services"
+  ].map(category => {
+    const list = { innerHTML: "" };
+    const button = {
+      dataset: { expanded: "false" },
+      addEventListener() {},
+      setAttribute() {},
+      innerHTML: ""
+    };
+    const feedback = { textContent: "" };
+    return {
+      dataset: { jkCategory: category },
+      list,
+      querySelector(selector) {
+        return {
+          ".jk-board-list": list,
+          ".jk-view-more": button,
+          ".jk-board-feedback": feedback
+        }[selector];
+      }
+    };
+  });
+  const document = {
+    readyState: "complete",
+    querySelectorAll: () => sections
+  };
+  const context = {
+    document,
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({ notices: [approved, unapproved] })
+    }),
+    console: { error() {} },
+    URL,
+    Map,
+    Date
+  };
+
+  vm.runInNewContext(script, context);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const admitCards = sections.find(section => section.dataset.jkCategory === "Admit Cards");
+  assert.match(admitCards.list.innerHTML, /Published test admit card/);
+  assert.doesNotMatch(sections.map(section => section.list.innerHTML).join(" "), /Unapproved test notice/);
+});
+
+test("notification workflows contain no automatic PR merge command", () => {
+  const root = path.join(__dirname, "..", ".github", "workflows");
+  const contents = fs.readdirSync(root)
+    .filter(name => name.endsWith(".yml") || name.endsWith(".yaml"))
+    .map(name => fs.readFileSync(path.join(root, name), "utf8"))
+    .join("\n");
+
+  assert.doesNotMatch(contents, /gh\s+pr\s+merge|enable-pull-request-automerge|auto-merge/i);
+});

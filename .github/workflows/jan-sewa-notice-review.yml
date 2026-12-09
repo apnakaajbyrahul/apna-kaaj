@@ -1,0 +1,54 @@
+name: Validate Jan Sewa notice review
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+    paths:
+      - ".github/data/jan-sewa-pending.json"
+      - ".github/workflows/**"
+      - "data/jan-sewa-notices.json"
+      - "data/jan-sewa-sources.json"
+      - "scripts/**"
+      - "tests/**"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Load base notification data
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/jan-sewa-base"
+          mkdir -p "$base/data" "$base/.github/data"
+          git show "$BASE_SHA:data/jan-sewa-notices.json" > "$base/data/jan-sewa-notices.json"
+          git show "$BASE_SHA:data/jan-sewa-sources.json" > "$base/data/jan-sewa-sources.json"
+          git show "$BASE_SHA:.github/data/jan-sewa-pending.json" > "$base/.github/data/jan-sewa-pending.json"
+
+      - name: Validate notification data and review changes
+        run: |
+          node scripts/validate-jan-sewa-data.js
+          node scripts/validate-jan-sewa-review.js --base-dir "$RUNNER_TEMP/jan-sewa-base"
+          node --test

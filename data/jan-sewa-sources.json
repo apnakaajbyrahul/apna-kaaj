@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "sources": [
+    {
+      "id": "upsc",
+      "organizationName": "Union Public Service Commission",
+      "officialUrl": "https://www.upsc.gov.in/",
+      "applicableCategories": ["latest-jobs", "results", "admit-cards", "answer-keys"],
+      "noticePageUrl": null,
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The provided official domain and /whats-new returned HTTP 403 to this inspection client. Confirm manually before enabling."
+    },
+    {
+      "id": "ssc",
+      "organizationName": "Staff Selection Commission",
+      "officialUrl": "https://ssc.gov.in/",
+      "applicableCategories": ["latest-jobs", "results", "admit-cards", "answer-keys"],
+      "noticePageUrl": null,
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The homepage's Notice Board has no resolved View All URL; the guessed /for-candidates/notice-board route displays a not-found page."
+    },
+    {
+      "id": "nta",
+      "organizationName": "National Testing Agency",
+      "officialUrl": "https://nta.ac.in/",
+      "applicableCategories": ["latest-jobs", "results", "admit-cards", "answer-keys", "admissions"],
+      "noticePageUrl": "https://nta.ac.in/NoticeBoardArchive",
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The archive exposes a server-rendered notice table with official PDF links, but robots.txt and sitemap.xml return 404 and no RSS/API or explicit automated-access policy was found. A tested adapter exists but remains disabled pending access-policy confirmation."
+    },
+    {
+      "id": "uppsc",
+      "organizationName": "Uttar Pradesh Public Service Commission",
+      "officialUrl": "https://uppsc.up.nic.in/",
+      "applicableCategories": ["latest-jobs", "results", "admit-cards", "answer-keys"],
+      "noticePageUrl": "https://uppsc.up.nic.in/CandidatePages/Notifications.aspx",
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The official candidate notifications page loaded with advertisement titles and application dates. The homepage also lists recent notices and results. No adapter is implemented."
+    },
+    {
+      "id": "upsssc",
+      "organizationName": "Uttar Pradesh Subordinate Services Selection Commission",
+      "officialUrl": "https://upsssc.gov.in/",
+      "applicableCategories": ["latest-jobs", "results", "admit-cards", "answer-keys"],
+      "noticePageUrl": null,
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The official homepage loaded, but candidate-notice paths tested redirected to the homepage or returned a session/access page. No stable notice URL was confirmed."
+    },
+    {
+      "id": "up-edistrict",
+      "organizationName": "Uttar Pradesh e-District",
+      "officialUrl": "https://edistrict.up.gov.in/",
+      "applicableCategories": ["online-services"],
+      "noticePageUrl": "https://edistrict.up.gov.in/edistrictup/GO.aspx",
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The official portal redirects to /edistrictup; its GO page lists e-District service-related government orders. No adapter is implemented."
+    },
+    {
+      "id": "up-scholarship",
+      "organizationName": "Uttar Pradesh Scholarship and Fee Reimbursement Online System",
+      "officialUrl": "https://scholarship.up.gov.in/",
+      "applicableCategories": ["online-services"],
+      "noticePageUrl": "https://scholarship.up.gov.in/",
+      "checkingMethod": "manual-review-only",
+      "lastChecked": "2026-12-09",
+      "enabled": false,
+      "notes": "The official homepage exposes scholarship timetables and portal notices. It is registered only under the allowed online-services category; no adapter is implemented."
+    }
+  ]
+}
