@@ -1,0 +1,130 @@
+name: Jan Sewa source monitor
+
+on:
+  schedule:
+    - cron: "30 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jan-sewa-source-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate notification data and tests
+        run: |
+          node scripts/validate-jan-sewa-data.js
+          node --test
+
+      - name: Capture review baseline
+        run: |
+          set -euo pipefail
+          base="$RUNNER_TEMP/jan-sewa-base"
+          mkdir -p "$base/data" "$base/.github/data"
+          git show "HEAD:data/jan-sewa-notices.json" > "$base/data/jan-sewa-notices.json"
+          git show "HEAD:data/jan-sewa-sources.json" > "$base/data/jan-sewa-sources.json"
+          git show "HEAD:.github/data/jan-sewa-pending.json" > "$base/.github/data/jan-sewa-pending.json"
+
+      - name: Monitor enabled sources
+        run: node scripts/monitor-jan-sewa-sources.js --output-dir "$RUNNER_TEMP/jan-sewa-monitor"
+
+      - name: Prepare review PR
+        id: prepare
+        run: >-
+          node scripts/prepare-jan-sewa-review-pr.js
+          --monitor-dir "$RUNNER_TEMP/jan-sewa-monitor"
+          --output-dir "$RUNNER_TEMP/jan-sewa-monitor"
+
+      - name: Validate proposed review changes
+        run: |
+          node scripts/validate-jan-sewa-data.js
+          node scripts/validate-jan-sewa-review.js --base-dir "$RUNNER_TEMP/jan-sewa-base"
+
+      - name: Check for an existing review PR
+        id: existing-pr
+        if: steps.prepare.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          existing_url="$(gh pr list --state open --base main --limit 100 \
+            --json headRefName,title,url \
+            --jq '[.[] | select(.title == "Review new government notifications" and (.headRefName | startswith("automation/jan-sewa-notice-review-")))] | first | .url // ""')"
+          echo "url=$existing_url" >> "$GITHUB_OUTPUT"
+          if [[ -n "$existing_url" ]]; then
+            echo "An open notification review PR exists; skipping updates to protect manual review edits: $existing_url"
+            jq -n --arg status "existing_open_not_updated" --arg url "$existing_url" \
+              '{status: $status, url: $url}' \
+              > "$RUNNER_TEMP/jan-sewa-monitor/jan-sewa-review-pr-status.json"
+          fi
+
+      - name: Record no-discovery result
+        if: steps.prepare.outputs.has_changes != 'true'
+        run: |
+          jq -n --arg status "no_changes" \
+            '{status: $status, url: null}' \
+            > "$RUNNER_TEMP/jan-sewa-monitor/jan-sewa-review-pr-status.json"
+
+      - name: Create review PR
+        id: create-pr
+        if: steps.prepare.outputs.has_changes == 'true' && steps.existing-pr.outputs.url == ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="automation/jan-sewa-notice-review-${GITHUB_RUN_ID}"
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -- .github/data/jan-sewa-pending.json
+          if git diff --cached --quiet; then
+            echo "No pending queue changes to include in a review PR."
+            exit 1
+          fi
+          git commit -m "Propose government notifications for review"
+          git push --set-upstream origin "$branch"
+          gh pr create \
+            --base main \
+            --head "$branch" \
+            --title "Review new government notifications" \
+            --body-file "$RUNNER_TEMP/jan-sewa-monitor/jan-sewa-review-pr-body.md"
+
+      - name: Record created PR
+        if: steps.create-pr.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: automation/jan-sewa-notice-review-${{ github.run_id }}
+        run: |
+          url="$(gh pr list --state open --head "$BRANCH" --json url --jq '.[0].url // ""')"
+          jq -n --arg status "created" --arg url "$url" \
+            '{status: $status, url: $url}' \
+            > "$RUNNER_TEMP/jan-sewa-monitor/jan-sewa-review-pr-status.json"
+
+      - name: Save monitoring and review reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: jan-sewa-monitor-${{ github.run_id }}
+          path: ${{ runner.temp }}/jan-sewa-monitor/
+          if-no-files-found: warn
+          retention-days: 30
