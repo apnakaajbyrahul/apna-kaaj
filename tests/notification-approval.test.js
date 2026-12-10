@@ -327,8 +327,53 @@ test("an existing source registry is loaded from the base commit", t => {
   assert.notDeepEqual(loadedSources, sourceDatabase.sources);
 });
 
-test("a missing pending queue in the base commit remains an error", t => {
-  const workspace = createGitReviewBase(t, { basePending: null });
+test("a missing pending queue in the base commit uses the PR schema without PR notices", t => {
+  const prPending = {
+    ...sourceDatabase.pending,
+    pending: [pendingCandidate()]
+  };
+  const workspace = createGitReviewBase(t, {
+    basePending: null,
+    prPending
+  });
+
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+
+  assert.deepEqual(
+    readDatabase(path.join(workspace.baseDir, "data")).pending,
+    { ...prPending, pending: [] }
+  );
+});
+
+test("an existing pending queue is loaded from the base commit", t => {
+  const basePending = {
+    ...sourceDatabase.pending,
+    pending: [pendingCandidate()]
+  };
+  const workspace = createGitReviewBase(t, {
+    basePending,
+    prPending: sourceDatabase.pending
+  });
+
+  loadBaseNotificationData({
+      baseSha: workspace.baseSha,
+      outputDir: workspace.baseDir,
+      repositoryRoot: workspace.root
+  });
+
+  assert.deepEqual(
+    readDatabase(path.join(workspace.baseDir, "data")).pending,
+    basePending
+  );
+});
+
+test("a missing pending queue in the PR checkout fails", t => {
+  const workspace = createGitReviewBase(t);
+  fs.rmSync(path.join(workspace.root, ".github", "data", "jan-sewa-pending.json"));
 
   assert.throws(
     () => loadBaseNotificationData({
@@ -336,7 +381,24 @@ test("a missing pending queue in the base commit remains an error", t => {
       outputDir: workspace.baseDir,
       repositoryRoot: workspace.root
     }),
-    /jan-sewa-pending\.json/
+    /Required data file is missing: .*jan-sewa-pending\.json/
+  );
+});
+
+test("an invalid pending queue in the PR checkout fails", t => {
+  const workspace = createGitReviewBase(t);
+  fs.writeFileSync(
+    path.join(workspace.root, ".github", "data", "jan-sewa-pending.json"),
+    JSON.stringify({ schemaVersion: 2, pending: [] })
+  );
+
+  assert.throws(
+    () => loadBaseNotificationData({
+      baseSha: workspace.baseSha,
+      outputDir: workspace.baseDir,
+      repositoryRoot: workspace.root
+    }),
+    /pending\.schemaVersion must be 1/
   );
 });
 
