@@ -1,10 +1,12 @@
 const assert = require("node:assert/strict");
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
 const { readDatabase, validateDatabase } = require("../scripts/validate-jan-sewa-data");
+const { loadBaseNotificationData } = require("../scripts/load-jan-sewa-review-base");
 const { prepareReviewPullRequest } = require("../scripts/prepare-jan-sewa-review-pr");
 const { validateReviewChanges } = require("../scripts/validate-jan-sewa-review");
 
@@ -172,6 +174,64 @@ test("a simulated merge of a manually promoted notice updates the published JSON
   );
   assert.deepEqual(validateDatabase(readDatabase(workspace.dataDir)), []);
   assert.equal(readDatabase(workspace.dataDir).published.notices[0].status, "published");
+});
+
+test("a missing published feed in the base commit is loaded as an empty review baseline", t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-base-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, "data");
+  const hiddenDataDir = path.join(root, ".github", "data");
+  fs.mkdirSync(dataDir);
+  fs.mkdirSync(hiddenDataDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dataDir, "jan-sewa-sources.json"),
+    JSON.stringify(sourceDatabase.sources)
+  );
+  fs.writeFileSync(
+    path.join(hiddenDataDir, "jan-sewa-pending.json"),
+    JSON.stringify(sourceDatabase.pending)
+  );
+
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["commit", "-qm", "Create notification baseline"], { cwd: root });
+  const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8"
+  }).trim();
+
+  const newlyIntroducedFeed = {
+    ...sourceDatabase.published,
+    notices: [{
+      ...pendingCandidate(),
+      publishedAt: "2026-12-08",
+      verificationStatus: "approved",
+      verifiedAt: "2026-12-09",
+      status: "published"
+    }]
+  };
+  fs.writeFileSync(
+    path.join(dataDir, "jan-sewa-notices.json"),
+    JSON.stringify(newlyIntroducedFeed)
+  );
+
+  const baseDir = path.join(root, "review-base");
+  loadBaseNotificationData({ baseSha, outputDir: baseDir, repositoryRoot: root });
+  const baseDatabase = readDatabase(path.join(baseDir, "data"));
+  const currentDatabase = {
+    ...sourceDatabase,
+    published: newlyIntroducedFeed
+  };
+
+  assert.equal(fs.existsSync(path.join(root, "data", "jan-sewa-notices.json")), true);
+  assert.deepEqual(baseDatabase.published, {
+    schemaVersion: 2,
+    lastReviewed: null,
+    notices: []
+  });
+  assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase), []);
 });
 
 test("review validation rejects changes to existing approved records", t => {

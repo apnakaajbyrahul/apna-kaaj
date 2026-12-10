@@ -41,11 +41,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          base="$RUNNER_TEMP/jan-sewa-base"
-          mkdir -p "$base/data" "$base/.github/data"
-          git show "$BASE_SHA:data/jan-sewa-notices.json" > "$base/data/jan-sewa-notices.json"
-          git show "$BASE_SHA:data/jan-sewa-sources.json" > "$base/data/jan-sewa-sources.json"
-          git show "$BASE_SHA:.github/data/jan-sewa-pending.json" > "$base/.github/data/jan-sewa-pending.json"
+          node scripts/load-jan-sewa-review-base.js "$BASE_SHA" "$RUNNER_TEMP/jan-sewa-base"
 
       - name: Validate notification data and review changes
         run: |
