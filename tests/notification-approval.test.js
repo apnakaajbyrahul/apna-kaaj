@@ -75,6 +75,66 @@ function prepare(workspace) {
   });
 }
 
+function createGitReviewBase(t, {
+  basePublished = sourceDatabase.published,
+  baseSources = sourceDatabase.sources,
+  basePending = sourceDatabase.pending,
+  prPublished = sourceDatabase.published,
+  prSources = sourceDatabase.sources,
+  prPending = sourceDatabase.pending
+} = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-base-test-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const dataDir = path.join(root, "data");
+  const hiddenDataDir = path.join(root, ".github", "data");
+  fs.mkdirSync(dataDir);
+  fs.mkdirSync(hiddenDataDir, { recursive: true });
+
+  if (basePublished !== null) {
+    fs.writeFileSync(
+      path.join(dataDir, "jan-sewa-notices.json"),
+      JSON.stringify(basePublished)
+    );
+  }
+  if (baseSources !== null) {
+    fs.writeFileSync(
+      path.join(dataDir, "jan-sewa-sources.json"),
+      JSON.stringify(baseSources)
+    );
+  }
+  if (basePending !== null) {
+    fs.writeFileSync(
+      path.join(hiddenDataDir, "jan-sewa-pending.json"),
+      JSON.stringify(basePending)
+    );
+  }
+
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
+  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
+  execFileSync("git", ["add", "."], { cwd: root });
+  execFileSync("git", ["commit", "-qm", "Create notification baseline"], { cwd: root });
+  const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8"
+  }).trim();
+
+  fs.writeFileSync(
+    path.join(dataDir, "jan-sewa-notices.json"),
+    JSON.stringify(prPublished)
+  );
+  fs.writeFileSync(
+    path.join(dataDir, "jan-sewa-sources.json"),
+    JSON.stringify(prSources)
+  );
+  fs.writeFileSync(
+    path.join(hiddenDataDir, "jan-sewa-pending.json"),
+    JSON.stringify(prPending)
+  );
+
+  return { root, baseSha, baseDir: path.join(root, "review-base") };
+}
+
 test("valid discoveries prepare a detailed review PR without changing the public feed", t => {
   const workspace = createWorkspace(t);
   const candidate = pendingCandidate();
@@ -176,33 +236,8 @@ test("a simulated merge of a manually promoted notice updates the published JSON
   assert.equal(readDatabase(workspace.dataDir).published.notices[0].status, "published");
 });
 
-test("a missing published feed in the base commit is loaded as an empty review baseline", t => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-base-test-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const dataDir = path.join(root, "data");
-  const hiddenDataDir = path.join(root, ".github", "data");
-  fs.mkdirSync(dataDir);
-  fs.mkdirSync(hiddenDataDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dataDir, "jan-sewa-sources.json"),
-    JSON.stringify(sourceDatabase.sources)
-  );
-  fs.writeFileSync(
-    path.join(hiddenDataDir, "jan-sewa-pending.json"),
-    JSON.stringify(sourceDatabase.pending)
-  );
-
-  execFileSync("git", ["init", "-q"], { cwd: root });
-  execFileSync("git", ["config", "user.name", "Test"], { cwd: root });
-  execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: root });
-  execFileSync("git", ["add", "."], { cwd: root });
-  execFileSync("git", ["commit", "-qm", "Create notification baseline"], { cwd: root });
-  const baseSha = execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: root,
-    encoding: "utf8"
-  }).trim();
-
-  const newlyIntroducedFeed = {
+test("a missing published feed in the base commit uses the empty schema", t => {
+  const published = {
     ...sourceDatabase.published,
     notices: [{
       ...pendingCandidate(),
@@ -212,26 +247,97 @@ test("a missing published feed in the base commit is loaded as an empty review b
       status: "published"
     }]
   };
-  fs.writeFileSync(
-    path.join(dataDir, "jan-sewa-notices.json"),
-    JSON.stringify(newlyIntroducedFeed)
-  );
+  const workspace = createGitReviewBase(t, {
+    basePublished: null,
+    prPublished: published
+  });
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+  const baseDatabase = readDatabase(path.join(workspace.baseDir, "data"));
+  const currentDatabase = { ...sourceDatabase, published };
 
-  const baseDir = path.join(root, "review-base");
-  loadBaseNotificationData({ baseSha, outputDir: baseDir, repositoryRoot: root });
-  const baseDatabase = readDatabase(path.join(baseDir, "data"));
-  const currentDatabase = {
-    ...sourceDatabase,
-    published: newlyIntroducedFeed
-  };
-
-  assert.equal(fs.existsSync(path.join(root, "data", "jan-sewa-notices.json")), true);
   assert.deepEqual(baseDatabase.published, {
     schemaVersion: 2,
     lastReviewed: null,
     notices: []
   });
   assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase), []);
+});
+
+test("an existing published feed is loaded from the base commit", t => {
+  const published = {
+    ...sourceDatabase.published,
+    notices: [{
+      ...pendingCandidate(),
+      publishedAt: "2026-12-08",
+      verificationStatus: "approved",
+      verifiedAt: "2026-12-09",
+      status: "published"
+    }]
+  };
+  const workspace = createGitReviewBase(t, {
+    basePublished: published,
+    prPublished: sourceDatabase.published
+  });
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+
+  assert.deepEqual(
+    readDatabase(path.join(workspace.baseDir, "data")).published,
+    published
+  );
+});
+
+test("a missing source registry in the base commit uses the PR registry unchanged", t => {
+  const workspace = createGitReviewBase(t, { baseSources: null });
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+  const baseDatabase = readDatabase(path.join(workspace.baseDir, "data"));
+
+  assert.deepEqual(baseDatabase.sources, sourceDatabase.sources);
+  assert.equal(baseDatabase.sources.sources.length, 7);
+  assert.ok(baseDatabase.sources.sources.every(source => source.enabled === false));
+  assert.deepEqual(validateReviewChanges(baseDatabase, sourceDatabase), []);
+});
+
+test("an existing source registry is loaded from the base commit", t => {
+  const baseSources = JSON.parse(JSON.stringify(sourceDatabase.sources));
+  baseSources.sources[0].notes = "Base commit registry fixture.";
+  const workspace = createGitReviewBase(t, {
+    baseSources,
+    prSources: sourceDatabase.sources
+  });
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+
+  const loadedSources = readDatabase(path.join(workspace.baseDir, "data")).sources;
+  assert.deepEqual(loadedSources, baseSources);
+  assert.notDeepEqual(loadedSources, sourceDatabase.sources);
+});
+
+test("a missing pending queue in the base commit remains an error", t => {
+  const workspace = createGitReviewBase(t, { basePending: null });
+
+  assert.throws(
+    () => loadBaseNotificationData({
+      baseSha: workspace.baseSha,
+      outputDir: workspace.baseDir,
+      repositoryRoot: workspace.root
+    }),
+    /jan-sewa-pending\.json/
+  );
 });
 
 test("review validation rejects changes to existing approved records", t => {

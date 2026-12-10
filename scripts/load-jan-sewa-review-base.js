@@ -8,6 +8,13 @@ const EMPTY_PUBLISHED_DATABASE = {
   notices: []
 };
 
+function baseFileExists(baseSha, repositoryPath, repositoryRoot) {
+  return gitOutput(
+    ["ls-tree", "-r", "--name-only", baseSha, "--", repositoryPath],
+    repositoryRoot
+  ).trim() !== "";
+}
+
 function gitOutput(args, repositoryRoot) {
   return execFileSync("git", args, {
     cwd: repositoryRoot,
@@ -21,24 +28,35 @@ function loadBaseNotificationData({ baseSha, outputDir, repositoryRoot = process
   }
 
   const files = [
-    ["data/jan-sewa-sources.json", path.join(outputDir, "data", "jan-sewa-sources.json")],
-    [".github/data/jan-sewa-pending.json", path.join(outputDir, ".github", "data", "jan-sewa-pending.json")]
+    {
+      repositoryPath: "data/jan-sewa-sources.json",
+      destination: path.join(outputDir, "data", "jan-sewa-sources.json"),
+      existsInBase: baseFileExists(baseSha, "data/jan-sewa-sources.json", repositoryRoot),
+      fallbackToWorkingTree: true
+    },
+    {
+      repositoryPath: ".github/data/jan-sewa-pending.json",
+      destination: path.join(outputDir, ".github", "data", "jan-sewa-pending.json"),
+      existsInBase: true
+    }
   ];
   const publishedPath = "data/jan-sewa-notices.json";
   const publishedOutputPath = path.join(outputDir, publishedPath);
-  const publishedExists = gitOutput(
-    ["ls-tree", "-r", "--name-only", baseSha, "--", publishedPath],
-    repositoryRoot
-  ).trim() !== "";
+  const publishedExists = baseFileExists(baseSha, publishedPath, repositoryRoot);
 
   fs.mkdirSync(path.join(outputDir, "data"), { recursive: true });
   fs.mkdirSync(path.join(outputDir, ".github", "data"), { recursive: true });
 
-  files.forEach(([repositoryPath, destination]) => {
-    fs.writeFileSync(
-      destination,
-      gitOutput(["show", `${baseSha}:${repositoryPath}`], repositoryRoot)
-    );
+  files.forEach(({ repositoryPath, destination, existsInBase, fallbackToWorkingTree }) => {
+    let contents;
+    if (existsInBase) {
+      contents = gitOutput(["show", `${baseSha}:${repositoryPath}`], repositoryRoot);
+    } else if (fallbackToWorkingTree) {
+      contents = fs.readFileSync(path.join(repositoryRoot, repositoryPath), "utf8");
+    } else {
+      contents = gitOutput(["show", `${baseSha}:${repositoryPath}`], repositoryRoot);
+    }
+    fs.writeFileSync(destination, contents);
   });
 
   const publishedContents = publishedExists
