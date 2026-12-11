@@ -29,6 +29,24 @@
   };
   const visibleCount = 5;
 
+  const lifecycleLabel = notice => {
+    const labels = {
+      active: "Active",
+      expired: "Expired",
+      withdrawn: "Withdrawn"
+    };
+    const lifecycleStatus = labels[notice.lifecycleStatus];
+    const badges = lifecycleStatus
+      ? `<span class="jk-lifecycle-label jk-lifecycle-${esc(notice.lifecycleStatus)}">${esc(lifecycleStatus)}</span>`
+      : "";
+    const corrected = notice.hasCorrections === true
+      ? '<span class="jk-lifecycle-label jk-lifecycle-corrected">Corrected</span>'
+      : "";
+    return badges || corrected
+      ? `<span class="jk-lifecycle-badges">${badges}${corrected}</span>`
+      : "";
+  };
+
   const renderNotice = notice => {
     const id = String(notice.id || "").trim();
     const officialUrl = safeUrl(notice.officialUrl);
@@ -41,7 +59,7 @@
       notice.updatedAt && notice.updatedAt !== notice.publishedAt ? `Updated: ${dateLabel(notice.updatedAt)}` : ""
     ].filter(Boolean);
 
-    return `<li>${destination ? `<a href="${esc(destination)}"${target}>${title}</a>` : title}${dates.map(date => `<small>${esc(date)}</small>`).join("")}</li>`;
+    return `<li>${destination ? `<a href="${esc(destination)}"${target}>${title}</a>` : title}${lifecycleLabel(notice)}${dates.map(date => `<small>${esc(date)}</small>`).join("")}</li>`;
   };
 
   const renderCategory = (section, notices, error) => {
