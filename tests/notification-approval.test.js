@@ -5,10 +5,17 @@ const os = require("node:os");
 const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
-const { readDatabase, validateDatabase } = require("../scripts/validate-jan-sewa-data");
+const {
+  migrateDatabaseV2,
+  readDatabase,
+  validateDatabase
+} = require("../scripts/validate-jan-sewa-data");
 const { loadBaseNotificationData } = require("../scripts/load-jan-sewa-review-base");
 const { prepareReviewPullRequest } = require("../scripts/prepare-jan-sewa-review-pr");
-const { validateReviewChanges } = require("../scripts/validate-jan-sewa-review");
+const {
+  pullRequestNumberFromEnvironment,
+  validateReviewChanges
+} = require("../scripts/validate-jan-sewa-review");
 
 const sourceDatabase = readDatabase();
 const ntaSource = sourceDatabase.sources.sources.find(source => source.id === "nta");
@@ -36,6 +43,71 @@ function pendingCandidate() {
   };
 }
 
+function approvedEvent(notice, pullRequestNumber = 1) {
+  return {
+    eventId: `approved:${notice.id}`,
+    noticeId: notice.id,
+    revision: 1,
+    action: "approved",
+    effectiveAt: notice.verifiedAt,
+    reason: "Human-reviewed and approved from the official notice.",
+    evidenceUrl: notice.notificationUrl,
+    pullRequestNumber,
+    before: null,
+    after: notice
+  };
+}
+
+function lifecycleEvent(action, before, after, pullRequestNumber = 17) {
+  return {
+    eventId: `${after.id}:${after.revision}:${action}`,
+    noticeId: after.id,
+    revision: after.revision,
+    action,
+    effectiveAt: action === "corrected" ? after.verifiedAt : "2026-12-10",
+    reason: `Reviewed ${action} based on official evidence.`,
+    evidenceUrl: after.notificationUrl,
+    pullRequestNumber,
+    before,
+    after
+  };
+}
+
+function lifecycleProposal(baseDatabase, events) {
+  const finalNotice = events[events.length - 1].after;
+  return {
+    ...baseDatabase,
+    history: {
+      ...baseDatabase.history,
+      events: [...baseDatabase.history.events, ...events]
+    },
+    published: {
+      ...baseDatabase.published,
+      notices: baseDatabase.published.notices.map(notice => (
+        notice.id === finalNotice.id ? finalNotice : notice
+      ))
+    }
+  };
+}
+
+function validateReview(baseDatabase, currentDatabase, pullRequestNumber = 17) {
+  return validateReviewChanges(baseDatabase, currentDatabase, { pullRequestNumber });
+}
+
+function publishedFixture() {
+  const candidate = pendingCandidate();
+  return {
+    ...candidate,
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+    status: "published",
+    revision: 1,
+    hasCorrections: false
+  };
+}
+
 function createWorkspace(t, { published = [], pending = [] } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-approval-test-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -48,9 +120,15 @@ function createWorkspace(t, { published = [], pending = [] } = {}) {
   fs.mkdirSync(monitorDir);
 
   const database = JSON.parse(JSON.stringify(sourceDatabase));
-  database.published.notices = published;
+  database.published.notices = published.map(notice => ({
+    revision: 1,
+    hasCorrections: false,
+    ...notice
+  }));
+  database.history.events = database.published.notices.map(notice => approvedEvent(notice));
   database.pending.pending = pending;
   fs.writeFileSync(path.join(dataDir, "jan-sewa-notices.json"), JSON.stringify(database.published));
+  fs.writeFileSync(path.join(dataDir, "jan-sewa-notice-history.json"), JSON.stringify(database.history));
   fs.writeFileSync(path.join(dataDir, "jan-sewa-sources.json"), JSON.stringify(database.sources));
   fs.writeFileSync(
     path.join(hiddenDataDir, "jan-sewa-pending.json"),
@@ -78,9 +156,11 @@ function prepare(workspace) {
 function createGitReviewBase(t, {
   basePublished = sourceDatabase.published,
   baseSources = sourceDatabase.sources,
+  baseHistory = sourceDatabase.history,
   basePending = sourceDatabase.pending,
   prPublished = sourceDatabase.published,
   prSources = sourceDatabase.sources,
+  prHistory = sourceDatabase.history,
   prPending = sourceDatabase.pending
 } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-base-test-"));
@@ -100,6 +180,12 @@ function createGitReviewBase(t, {
     fs.writeFileSync(
       path.join(dataDir, "jan-sewa-sources.json"),
       JSON.stringify(baseSources)
+    );
+  }
+  if (baseHistory !== null) {
+    fs.writeFileSync(
+      path.join(dataDir, "jan-sewa-notice-history.json"),
+      JSON.stringify(baseHistory)
     );
   }
   if (basePending !== null) {
@@ -123,6 +209,12 @@ function createGitReviewBase(t, {
     path.join(dataDir, "jan-sewa-notices.json"),
     JSON.stringify(prPublished)
   );
+  if (prHistory !== null) {
+    fs.writeFileSync(
+      path.join(dataDir, "jan-sewa-notice-history.json"),
+      JSON.stringify(prHistory)
+    );
+  }
   fs.writeFileSync(
     path.join(dataDir, "jan-sewa-sources.json"),
     JSON.stringify(prSources)
@@ -200,19 +292,25 @@ test("empty discovery does not create an empty review PR", t => {
 });
 
 test("a simulated merge of a manually promoted notice updates the published JSON", t => {
-  const workspace = createWorkspace(t);
-  const baseDatabase = readDatabase(workspace.dataDir);
   const candidate = pendingCandidate();
+  const workspace = createWorkspace(t, { pending: [candidate] });
+  const baseDatabase = readDatabase(workspace.dataDir);
   const published = {
     ...candidate,
     publishedAt: "2026-12-08",
     verificationStatus: "approved",
     verifiedAt: "2026-12-09",
     updatedAt: "2026-12-09",
-    status: "published"
+    status: "published",
+    revision: 1,
+    hasCorrections: false
   };
   const currentDatabase = {
     ...baseDatabase,
+    history: {
+      ...baseDatabase.history,
+      events: [approvedEvent(published)]
+    },
     published: {
       ...baseDatabase.published,
       notices: [published]
@@ -223,10 +321,14 @@ test("a simulated merge of a manually promoted notice updates the published JSON
     }
   };
 
-  assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase), []);
+  assert.deepEqual(validateReview(baseDatabase, currentDatabase, 1), []);
   fs.writeFileSync(
     path.join(workspace.dataDir, "jan-sewa-notices.json"),
     JSON.stringify(currentDatabase.published)
+  );
+  fs.writeFileSync(
+    path.join(workspace.dataDir, "jan-sewa-notice-history.json"),
+    JSON.stringify(currentDatabase.history)
   );
   fs.writeFileSync(
     path.join(workspace.hiddenDataDir, "jan-sewa-pending.json"),
@@ -237,19 +339,9 @@ test("a simulated merge of a manually promoted notice updates the published JSON
 });
 
 test("a missing published feed in the base commit uses the empty schema", t => {
-  const published = {
-    ...sourceDatabase.published,
-    notices: [{
-      ...pendingCandidate(),
-      publishedAt: "2026-12-08",
-      verificationStatus: "approved",
-      verifiedAt: "2026-12-09",
-      status: "published"
-    }]
-  };
   const workspace = createGitReviewBase(t, {
     basePublished: null,
-    prPublished: published
+    prPublished: sourceDatabase.published
   });
   loadBaseNotificationData({
     baseSha: workspace.baseSha,
@@ -257,29 +349,36 @@ test("a missing published feed in the base commit uses the empty schema", t => {
     repositoryRoot: workspace.root
   });
   const baseDatabase = readDatabase(path.join(workspace.baseDir, "data"));
-  const currentDatabase = { ...sourceDatabase, published };
+  const currentDatabase = sourceDatabase;
 
   assert.deepEqual(baseDatabase.published, {
-    schemaVersion: 2,
+    schemaVersion: 3,
     lastReviewed: null,
     notices: []
   });
-  assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase), []);
+  assert.deepEqual(validateReview(baseDatabase, currentDatabase, 1), []);
 });
 
 test("an existing published feed is loaded from the base commit", t => {
+  const notice = {
+    ...pendingCandidate(),
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    status: "published",
+    revision: 1,
+    hasCorrections: false
+  };
   const published = {
     ...sourceDatabase.published,
-    notices: [{
-      ...pendingCandidate(),
-      publishedAt: "2026-12-08",
-      verificationStatus: "approved",
-      verifiedAt: "2026-12-09",
-      status: "published"
-    }]
+    notices: [notice]
   };
   const workspace = createGitReviewBase(t, {
     basePublished: published,
+    baseHistory: {
+      schemaVersion: 1,
+      events: [approvedEvent(notice)]
+    },
     prPublished: sourceDatabase.published
   });
   loadBaseNotificationData({
@@ -294,19 +393,110 @@ test("an existing published feed is loaded from the base commit", t => {
   );
 });
 
-test("a missing source registry in the base commit uses the PR registry unchanged", t => {
-  const workspace = createGitReviewBase(t, { baseSources: null });
+test("legacy v2 migration preserves fields and records a non-review baseline in an isolated fixture", t => {
+  const legacyNotice = {
+    ...pendingCandidate(),
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+    status: "published"
+  };
+  const legacyPublished = {
+    schemaVersion: 2,
+    lastReviewed: null,
+    notices: [legacyNotice]
+  };
+  const migrated = migrateDatabaseV2({
+    ...sourceDatabase,
+    published: legacyPublished,
+    history: { schemaVersion: 1, events: [] }
+  }, 47);
+  const workspace = createGitReviewBase(t, {
+    basePublished: legacyPublished,
+    baseHistory: null,
+    prPublished: migrated.published,
+    prHistory: migrated.history
+  });
+
   loadBaseNotificationData({
     baseSha: workspace.baseSha,
     outputDir: workspace.baseDir,
     repositoryRoot: workspace.root
   });
   const baseDatabase = readDatabase(path.join(workspace.baseDir, "data"));
+  const currentDatabase = readDatabase(path.join(workspace.root, "data"));
+  const migratedNotice = currentDatabase.published.notices[0];
+  const preservedFields = Object.fromEntries(
+    Object.keys(legacyNotice).map(field => [field, migratedNotice[field]])
+  );
 
-  assert.deepEqual(baseDatabase.sources, sourceDatabase.sources);
-  assert.equal(baseDatabase.sources.sources.length, 7);
-  assert.ok(baseDatabase.sources.sources.every(source => source.enabled === false));
-  assert.deepEqual(validateReviewChanges(baseDatabase, sourceDatabase), []);
+  assert.deepEqual(preservedFields, legacyNotice);
+  assert.equal(migratedNotice.revision, 1);
+  assert.equal(migratedNotice.hasCorrections, false);
+  assert.equal(currentDatabase.history.events[0].action, "baseline");
+  assert.equal(currentDatabase.history.events[0].effectiveAt, null);
+  assert.match(currentDatabase.history.events[0].reason, /no new human review is asserted/);
+  assert.deepEqual(validateReviewChanges(baseDatabase, currentDatabase, {
+    pullRequestNumber: 47
+  }), []);
+});
+
+test("altered or fabricated migration baseline snapshots are rejected", t => {
+  const legacyNotice = {
+    ...pendingCandidate(),
+    publishedAt: "2026-12-08",
+    verificationStatus: "approved",
+    verifiedAt: "2026-12-09",
+    updatedAt: "2026-12-09",
+    status: "published"
+  };
+  const legacyPublished = {
+    schemaVersion: 2,
+    lastReviewed: null,
+    notices: [legacyNotice]
+  };
+  const migrated = migrateDatabaseV2({
+    ...sourceDatabase,
+    published: legacyPublished,
+    history: { schemaVersion: 1, events: [] }
+  }, 47);
+  const workspace = createGitReviewBase(t, {
+    basePublished: legacyPublished,
+    baseHistory: null,
+    prPublished: migrated.published,
+    prHistory: migrated.history
+  });
+  loadBaseNotificationData({
+    baseSha: workspace.baseSha,
+    outputDir: workspace.baseDir,
+    repositoryRoot: workspace.root
+  });
+  const baseDatabase = readDatabase(path.join(workspace.baseDir, "data"));
+  const currentDatabase = readDatabase(path.join(workspace.root, "data"));
+  currentDatabase.history.events[0].after.title = "Fabricated altered baseline";
+  currentDatabase.history.events[0].reason = "Fabricated human review";
+  currentDatabase.published.notices[0].title = "Fabricated altered baseline";
+
+  const errors = validateReviewChanges(baseDatabase, currentDatabase, {
+    pullRequestNumber: 47
+  });
+  assert.ok(errors.some(error => (
+    error.includes("baseline")
+    && (error.includes("migration-only") || error.includes("unchanged"))
+  )), JSON.stringify(errors));
+});
+
+test("a missing source registry in the base commit fails closed", t => {
+  const workspace = createGitReviewBase(t, { baseSources: null });
+  assert.throws(
+    () => loadBaseNotificationData({
+      baseSha: workspace.baseSha,
+      outputDir: workspace.baseDir,
+      repositoryRoot: workspace.root
+    }),
+    /Required base source registry is missing/
+  );
 });
 
 test("an existing source registry is loaded from the base commit", t => {
@@ -325,6 +515,76 @@ test("an existing source registry is loaded from the base commit", t => {
   const loadedSources = readDatabase(path.join(workspace.baseDir, "data")).sources;
   assert.deepEqual(loadedSources, baseSources);
   assert.notDeepEqual(loadedSources, sourceDatabase.sources);
+});
+
+test("missing GitHub event path fails closed", () => {
+  assert.throws(
+    () => pullRequestNumberFromEnvironment({}),
+    /GITHUB_EVENT_PATH is required/
+  );
+});
+
+test("valid GitHub pull request event supplies the review identity", t => {
+  const eventDir = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-event-test-"));
+  t.after(() => fs.rmSync(eventDir, { recursive: true, force: true }));
+  const eventPath = path.join(eventDir, "event.json");
+  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { number: 42 } }));
+
+  assert.equal(
+    pullRequestNumberFromEnvironment({ GITHUB_EVENT_PATH: eventPath }),
+    42
+  );
+});
+
+test("malformed GitHub event JSON fails closed", t => {
+  const eventDir = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-event-test-"));
+  t.after(() => fs.rmSync(eventDir, { recursive: true, force: true }));
+  const eventPath = path.join(eventDir, "event.json");
+  fs.writeFileSync(eventPath, "{ malformed");
+
+  assert.throws(
+    () => pullRequestNumberFromEnvironment({ GITHUB_EVENT_PATH: eventPath }),
+    /GitHub event payload is missing or invalid JSON/
+  );
+});
+
+test("missing pull request number in GitHub event fails closed", t => {
+  const eventDir = fs.mkdtempSync(path.join(os.tmpdir(), "jan-sewa-event-test-"));
+  t.after(() => fs.rmSync(eventDir, { recursive: true, force: true }));
+  const eventPath = path.join(eventDir, "event.json");
+  fs.writeFileSync(eventPath, JSON.stringify({ pull_request: {} }));
+
+  assert.throws(
+    () => pullRequestNumberFromEnvironment({ GITHUB_EVENT_PATH: eventPath }),
+    /GitHub pull_request event number is missing or invalid/
+  );
+});
+
+test("review changes reject missing or invalid explicitly supplied PR numbers", () => {
+  for (const pullRequestNumber of [undefined, null, 0, -1, 1.5, "17"]) {
+    const options = pullRequestNumber === undefined ? {} : { pullRequestNumber };
+    const errors = validateReviewChanges(sourceDatabase, sourceDatabase, options);
+    assert.ok(errors.some(error => error.includes("A valid pull request number is required")));
+  }
+});
+
+test("review changes reject a PR number that does not match appended history", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const expired = {
+    ...active,
+    lifecycleStatus: "expired",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const proposal = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("expired", active, expired, 17)
+  ]);
+
+  assert.ok(validateReviewChanges(baseDatabase, proposal, {
+    pullRequestNumber: 18
+  }).some(error => error.includes("must reference pull request #18")));
 });
 
 test("a missing pending queue in the base commit uses the PR schema without PR notices", t => {
@@ -428,9 +688,214 @@ test("review validation rejects changes to existing approved records", t => {
   const changedDatabase = JSON.parse(JSON.stringify(baseDatabase));
   changedDatabase.published.notices[0].title = "Changed approved title";
 
-  const errors = validateReviewChanges(baseDatabase, changedDatabase);
+  const errors = validateReview(baseDatabase, changedDatabase);
 
-  assert.ok(errors.some(error => error.includes("cannot be modified")));
+  assert.ok(errors.length > 0);
+  assert.ok(errors.some(error => error.includes("history snapshot")));
+});
+
+test("one PR can append ordered expiry, correction-while-expired, and separate reinstatement events", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const expired = {
+    ...active,
+    lifecycleStatus: "expired",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const correctedExpired = {
+    ...expired,
+    summary: "Clarification from the issuing authority.",
+    verifiedAt: "2026-12-10",
+    revision: 3,
+    hasCorrections: true
+  };
+  const reinstated = {
+    ...correctedExpired,
+    lifecycleStatus: "active",
+    revision: 4
+  };
+  const proposed = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("expired", active, expired),
+    lifecycleEvent("corrected", expired, correctedExpired),
+    lifecycleEvent("reinstated", correctedExpired, reinstated)
+  ]);
+
+  assert.deepEqual(validateReview(baseDatabase, proposed), []);
+});
+
+test("active and withdrawn notices can be corrected without changing their lifecycle state", t => {
+  const activeWorkspace = createWorkspace(t, { published: [publishedFixture()] });
+  const activeBase = readDatabase(activeWorkspace.dataDir);
+  const active = activeBase.published.notices[0];
+  const correctedActive = {
+    ...active,
+    summary: "A verified correction while active.",
+    verifiedAt: "2026-12-10",
+    updatedAt: "2026-12-10",
+    revision: 2,
+    hasCorrections: true
+  };
+  assert.deepEqual(validateReview(activeBase, lifecycleProposal(activeBase, [
+    lifecycleEvent("corrected", active, correctedActive)
+  ])), []);
+
+  const withdrawn = {
+    ...active,
+    lifecycleStatus: "withdrawn",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const correctedWithdrawn = {
+    ...withdrawn,
+    summary: "A verified historical correction; still withdrawn.",
+    verifiedAt: "2026-12-10",
+    revision: 3,
+    hasCorrections: true
+  };
+  assert.deepEqual(validateReview(activeBase, lifecycleProposal(activeBase, [
+    lifecycleEvent("withdrawn", active, withdrawn),
+    lifecycleEvent("corrected", withdrawn, correctedWithdrawn)
+  ])), []);
+});
+
+test("active notices can be withdrawn while retaining their record", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const withdrawn = {
+    ...active,
+    lifecycleStatus: "withdrawn",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const proposed = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("withdrawn", active, withdrawn)
+  ]);
+
+  assert.deepEqual(validateReview(baseDatabase, proposed), []);
+  assert.equal(proposed.published.notices.length, 1);
+});
+
+test("expired notices may be withdrawn and withdrawn notices require reinstatement", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const expired = {
+    ...active,
+    lifecycleStatus: "expired",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const withdrawn = {
+    ...expired,
+    lifecycleStatus: "withdrawn",
+    revision: 3
+  };
+  const reinstated = {
+    ...withdrawn,
+    lifecycleStatus: "active",
+    revision: 4
+  };
+  const proposal = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("expired", active, expired),
+    lifecycleEvent("withdrawn", expired, withdrawn),
+    lifecycleEvent("reinstated", withdrawn, reinstated)
+  ]);
+
+  assert.deepEqual(validateReview(baseDatabase, proposal), []);
+});
+
+test("correction cannot reactivate an expired notice", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const expired = {
+    ...active,
+    lifecycleStatus: "expired",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const reactivatedCorrection = {
+    ...expired,
+    lifecycleStatus: "active",
+    summary: "Correction must not reactivate.",
+    verifiedAt: "2026-12-10",
+    revision: 3,
+    hasCorrections: true
+  };
+  const proposed = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("expired", active, expired),
+    lifecycleEvent("corrected", expired, reactivatedCorrection)
+  ]);
+
+  assert.ok(validateReview(baseDatabase, proposed).some(error => (
+    error.includes("corrections cannot change lifecycleStatus")
+  )));
+});
+
+test("expiry cannot directly reactivate and withdrawn notices cannot be expired again", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const active = baseDatabase.published.notices[0];
+  const incorrectlyActive = {
+    ...active,
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const invalidExpiry = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("expired", active, incorrectlyActive)
+  ]);
+  assert.ok(validateReview(baseDatabase, invalidExpiry).length > 0);
+
+  const withdrawn = {
+    ...active,
+    lifecycleStatus: "withdrawn",
+    revision: 2,
+    updatedAt: "2026-12-10"
+  };
+  const alreadyWithdrawn = lifecycleProposal(baseDatabase, [
+    lifecycleEvent("withdrawn", active, withdrawn),
+    lifecycleEvent("expired", withdrawn, {
+      ...withdrawn,
+      lifecycleStatus: "expired",
+      revision: 3
+    })
+  ]);
+  assert.ok(validateReview(baseDatabase, alreadyWithdrawn).length > 0);
+});
+
+test("history changes and removals from the base branch are rejected", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const tampered = JSON.parse(JSON.stringify(baseDatabase));
+  tampered.history.events[0].reason = "Altered old approval";
+
+  assert.ok(validateReview(baseDatabase, tampered).some(error => (
+    error.includes("final history snapshot") || error.includes("Existing lifecycle history events")
+  )));
+
+  const deleted = JSON.parse(JSON.stringify(baseDatabase));
+  deleted.history.events = [];
+  assert.ok(validateReview(baseDatabase, deleted).length > 0);
+});
+
+test("published notice IDs cannot be removed or reused", t => {
+  const workspace = createWorkspace(t, { published: [publishedFixture()] });
+  const baseDatabase = readDatabase(workspace.dataDir);
+  const removed = JSON.parse(JSON.stringify(baseDatabase));
+  removed.published.notices = [];
+  removed.history.events = [];
+
+  assert.ok(validateReview(baseDatabase, removed).length > 0);
+
+  const reused = JSON.parse(JSON.stringify(baseDatabase));
+  reused.pending.pending = [{
+    ...pendingCandidate(),
+    id: reused.published.notices[0].id
+  }];
+  assert.ok(validateDatabase(reused).some(error => error.includes("duplicates notification ID")));
 });
 
 test("homepage renders a manually promoted notice and filters pending records", async () => {
@@ -505,4 +970,94 @@ test("notification workflows contain no automatic PR merge command", () => {
     .join("\n");
 
   assert.doesNotMatch(contents, /gh\s+pr\s+merge|enable-pull-request-automerge|auto-merge/i);
+  assert.doesNotMatch(
+    contents,
+    /gh\s+pr\s+review[^\r\n]*--approve|auto-approve|deploy-pages|actions\/deploy/i
+  );
+  assert.doesNotMatch(contents, /pull_request_target|workflow_run/i);
+});
+
+test("review workflow runs the authoritative validators for every PR targeting main", () => {
+  const root = path.join(__dirname, "..");
+  const workflow = fs.readFileSync(
+    path.join(root, ".github", "workflows", "jan-sewa-notice-review.yml"),
+    "utf8"
+  );
+  const reviewValidator = fs.readFileSync(
+    path.join(root, "scripts", "validate-jan-sewa-review.js"),
+    "utf8"
+  );
+
+  assert.match(workflow, /^on:\r?\n  pull_request:\r?\n    branches:\r?\n      - main/m);
+  assert.doesNotMatch(workflow, /pull_request_target/);
+  assert.doesNotMatch(workflow, /^\s+paths:/m);
+  assert.match(workflow, /node scripts\/load-jan-sewa-review-base\.js "\$BASE_SHA"/);
+  assert.match(workflow, /node scripts\/validate-jan-sewa-data\.js/);
+  assert.match(workflow, /node scripts\/validate-jan-sewa-review\.js --base-dir/);
+  assert.match(workflow, /GITHUB_EVENT_PATH: \$\{\{ github\.event_path \}\}/);
+  assert.match(workflow, /BASE_SHA: \$\{\{ github\.event\.pull_request\.base\.sha \}\}/);
+  assert.match(reviewValidator, /pullRequestNumberFromEnvironment\(\)/);
+  assert.match(reviewValidator, /A valid pull request number is required/);
+  assert.match(workflow, /set -euo pipefail/);
+  assert.doesNotMatch(workflow, /continue-on-error:\s*true/);
+  assert.doesNotMatch(workflow, /secrets\.|GH_TOKEN:/i);
+  assert.match(workflow, /persist-credentials: false/);
+});
+
+test("review workflow has only read permissions and pins its actions", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "jan-sewa-notice-review.yml"),
+    "utf8"
+  );
+  const permissions = workflow.match(/^permissions:\r?\n((?:  [^\r\n]+\r?\n)+)/m);
+  assert.ok(permissions, "Expected explicit workflow permissions.");
+  assert.deepEqual(
+    permissions[1].trim().split(/\r?\n/).map(line => line.trim()).sort(),
+    ["contents: read", "pull-requests: read"]
+  );
+  const actionRefs = [...workflow.matchAll(/uses:\s*([^@\s]+)@([^\s#]+)/g)];
+  assert.ok(actionRefs.length > 0);
+  assert.ok(actionRefs.every(([, , ref]) => /^[a-f0-9]{40}$/.test(ref)));
+});
+
+test("source monitor remains disabled and only stages pending review data", () => {
+  const root = path.join(__dirname, "..");
+  const sources = JSON.parse(fs.readFileSync(
+    path.join(root, "data", "jan-sewa-sources.json"),
+    "utf8"
+  ));
+  const workflow = fs.readFileSync(
+    path.join(root, ".github", "workflows", "jan-sewa-source-monitor.yml"),
+    "utf8"
+  );
+  const monitorScript = fs.readFileSync(
+    path.join(root, "scripts", "monitor-jan-sewa-sources.js"),
+    "utf8"
+  );
+
+  assert.equal(sources.sources.length, 7);
+  assert.ok(sources.sources.every(source => (
+    source.enabled === false && source.checkingMethod === "manual-review-only"
+  )));
+  assert.match(monitorScript, /if \(!source\.enabled\)/);
+  assert.match(workflow, /git add -- \.github\/data\/jan-sewa-pending\.json/);
+  assert.doesNotMatch(workflow, /git add[^\r\n]*data\/jan-sewa-notices\.json/);
+  assert.doesNotMatch(workflow, /git push[^\r\n]*main/i);
+  assert.doesNotMatch(workflow, /node scripts\/validate-jan-sewa-review\.js/);
+});
+
+test("source monitor retains only its existing pending-review PR write scope", () => {
+  const workflow = fs.readFileSync(
+    path.join(__dirname, "..", ".github", "workflows", "jan-sewa-source-monitor.yml"),
+    "utf8"
+  );
+
+  assert.match(workflow, /^permissions:\r?\n  contents: read/m);
+  assert.match(
+    workflow,
+    /^\s{4}permissions:\r?\n\s{6}contents: write\r?\n\s{6}pull-requests: write/m
+  );
+  const actionRefs = [...workflow.matchAll(/uses:\s*([^@\s]+)@([^\s#]+)/g)];
+  assert.ok(actionRefs.length > 0);
+  assert.ok(actionRefs.every(([, , ref]) => /^[a-f0-9]{40}$/.test(ref)));
 });

@@ -27,7 +27,9 @@ const publishedFixture = {
   verifiedAt: "2026-12-09",
   updatedAt: "2026-12-09",
   lifecycleStatus: "active",
-  status: "published"
+  status: "published",
+  revision: 1,
+  hasCorrections: false
 };
 
 function createWorkspace(t, { published = [], pending = [], enableNta = false } = {}) {
@@ -41,6 +43,18 @@ function createWorkspace(t, { published = [], pending = [], enableNta = false } 
 
   const database = JSON.parse(JSON.stringify(currentDatabase));
   database.published.notices = published;
+  database.history.events = published.map(notice => ({
+    eventId: `approved:${notice.id}`,
+    noticeId: notice.id,
+    revision: notice.revision,
+    action: "approved",
+    effectiveAt: notice.verifiedAt,
+    reason: "Human-reviewed and approved from the official notice.",
+    evidenceUrl: notice.notificationUrl,
+    pullRequestNumber: 1,
+    before: null,
+    after: notice
+  }));
   database.pending.pending = pending;
   if (enableNta) {
     const source = database.sources.sources.find(item => item.id === "nta");
@@ -49,6 +63,7 @@ function createWorkspace(t, { published = [], pending = [], enableNta = false } 
   }
 
   fs.writeFileSync(path.join(dataDir, "jan-sewa-notices.json"), JSON.stringify(database.published));
+  fs.writeFileSync(path.join(dataDir, "jan-sewa-notice-history.json"), JSON.stringify(database.history));
   fs.writeFileSync(path.join(privateDataDir, "jan-sewa-pending.json"), JSON.stringify(database.pending));
   fs.writeFileSync(path.join(dataDir, "jan-sewa-sources.json"), JSON.stringify(database.sources));
   return { root, dataDir, outputDir };

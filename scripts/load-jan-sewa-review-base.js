@@ -4,10 +4,11 @@ const { execFileSync } = require("node:child_process");
 const { readDatabase, validateDatabase } = require("./validate-jan-sewa-data");
 
 const EMPTY_PUBLISHED_DATABASE = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   lastReviewed: null,
   notices: []
 };
+const EMPTY_HISTORY_DATABASE = { schemaVersion: 1, events: [] };
 
 function baseFileExists(baseSha, repositoryPath, repositoryRoot) {
   return gitOutput(
@@ -38,8 +39,7 @@ function loadBaseNotificationData({ baseSha, outputDir, repositoryRoot = process
     {
       repositoryPath: "data/jan-sewa-sources.json",
       destination: path.join(outputDir, "data", "jan-sewa-sources.json"),
-      existsInBase: baseFileExists(baseSha, "data/jan-sewa-sources.json", repositoryRoot),
-      fallbackToWorkingTree: true
+      existsInBase: baseFileExists(baseSha, "data/jan-sewa-sources.json", repositoryRoot)
     },
     {
       repositoryPath: ".github/data/jan-sewa-pending.json",
@@ -53,6 +53,16 @@ function loadBaseNotificationData({ baseSha, outputDir, repositoryRoot = process
         ...pullRequestDatabase.pending,
         pending: []
       }, null, 2)}\n`
+    },
+    {
+      repositoryPath: "data/jan-sewa-notice-history.json",
+      destination: path.join(outputDir, "data", "jan-sewa-notice-history.json"),
+      existsInBase: baseFileExists(
+        baseSha,
+        "data/jan-sewa-notice-history.json",
+        repositoryRoot
+      ),
+      fallbackContents: `${JSON.stringify(EMPTY_HISTORY_DATABASE, null, 2)}\n`
     }
   ];
   const publishedPath = "data/jan-sewa-notices.json";
@@ -62,18 +72,22 @@ function loadBaseNotificationData({ baseSha, outputDir, repositoryRoot = process
   fs.mkdirSync(path.join(outputDir, "data"), { recursive: true });
   fs.mkdirSync(path.join(outputDir, ".github", "data"), { recursive: true });
 
+  if (!files[0].existsInBase) {
+    throw new Error(
+      "Required base source registry is missing: data/jan-sewa-sources.json "
+      + "does not exist in the base commit."
+    );
+  }
+
   files.forEach(({
     repositoryPath,
     destination,
     existsInBase,
-    fallbackToWorkingTree,
     fallbackContents
   }) => {
     let contents;
     if (existsInBase) {
       contents = gitOutput(["show", `${baseSha}:${repositoryPath}`], repositoryRoot);
-    } else if (fallbackToWorkingTree) {
-      contents = fs.readFileSync(path.join(repositoryRoot, repositoryPath), "utf8");
     } else if (fallbackContents !== undefined) {
       contents = fallbackContents;
     } else {
@@ -100,4 +114,8 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { EMPTY_PUBLISHED_DATABASE, loadBaseNotificationData };
+module.exports = {
+  EMPTY_HISTORY_DATABASE,
+  EMPTY_PUBLISHED_DATABASE,
+  loadBaseNotificationData
+};
