@@ -32,6 +32,12 @@
 .jk-board-list li a{color:#0758a6;text-decoration:underline;text-underline-offset:2px;font-weight:500}
 .jk-board-list li a:hover{color:#c24e12}
 .jk-board-list li small{display:block;color:#7b8794;font-size:.64rem;margin-top:3px}
+.jk-lifecycle-badges{display:flex;gap:5px;flex-wrap:wrap;margin-top:5px}
+.jk-lifecycle-label{display:inline-flex;align-items:center;border:1px solid transparent;border-radius:999px;padding:2px 7px;font-size:.61rem;font-weight:700;line-height:1.35}
+.jk-lifecycle-active{background:#e6f4eb;color:#21643b;border-color:#b9ddc7}
+.jk-lifecycle-expired{background:#f1f3f5;color:#596675;border-color:#d7dde4}
+.jk-lifecycle-withdrawn{background:#fff0e8;color:#9b4218;border-color:#f0c8b2}
+.jk-lifecycle-corrected{background:#eaf2fb;color:#215987;border-color:#bfd5ea}
 .jk-board-list .jk-board-empty{list-style:none;margin-left:-17px;color:#68788a;padding:25px 8px;font-size:.78rem;text-align:center}
 .jk-view-more{align-self:flex-end;margin:6px 12px 10px;background:#1475d1;color:#fff;border:0;border-radius:20px;padding:7px 14px;font:700 .69rem Poppins,Mukta,sans-serif;cursor:pointer}
 .jk-view-more:hover{background:#0d579e}
@@ -62,9 +68,25 @@
 .jk-detail-field small{display:block;color:#7b8999;font-size:.68rem}
 .jk-detail-field strong{display:block;color:#193754;font-size:.85rem;margin-top:4px}
 .jk-detail-card h3{font-size:1rem;margin:22px 0 7px}
+.jk-detail-card>.jk-lifecycle-badges{margin:8px 0 0}
+.jk-detail-card .jk-lifecycle-label{font-size:.68rem;padding:3px 9px}
+.jk-current-revision{font-size:.72rem!important;font-weight:700;color:#52647a!important;margin:7px 0 12px}
 .jk-detail-card ul{list-style:disc;padding-left:20px;color:#52647a;font-size:.84rem}
 .jk-detail-actions{display:flex;gap:10px;flex-wrap:wrap;margin-top:24px}
 .jk-detail-actions a{padding:11px 16px;border-radius:8px;background:#102f53;color:#fff;text-decoration:none;font-size:.8rem;font-weight:600}
 .jk-detail-actions a.secondary{background:#fff;border:1px solid #d7e0ea;color:#173554}
+.jk-detail-actions a:focus-visible,.jk-history a:focus-visible{outline:3px solid #f3a268;outline-offset:2px}
+.jk-history{margin-top:28px;border-top:1px solid #e2e9f0;padding-top:5px}
+.jk-history ol{list-style:none;padding:0;margin:14px 0 0}
+.jk-history li{position:relative;border-left:2px solid #c8d7e6;padding:0 0 18px 16px;margin-left:5px;color:#52647a;font-size:.82rem}
+.jk-history li:before{content:"";position:absolute;width:8px;height:8px;border-radius:50%;background:#1475d1;left:-5px;top:3px}
+.jk-history li:last-child{padding-bottom:0}
+.jk-history-event-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.jk-history-event-head strong{color:#193754}
+.jk-history-revision{background:#eef3f8;border-radius:999px;padding:2px 7px;color:#52647a;font-size:.66rem;font-weight:700}
+.jk-history time{display:block;color:#7b8999;font-size:.68rem;margin-top:3px}
+.jk-history p{font-size:.8rem;margin:7px 0}
+.jk-history a{display:inline-block;color:#0758a6;font-weight:600;text-decoration:underline;text-underline-offset:2px}
+.jk-history-empty,.jk-history-unavailable{background:#f5f7fa;border-radius:8px;padding:12px;color:#65768a;font-size:.78rem!important}
 @media(max-width:900px){.jk-board-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.jk-online-inner{gap:28px}}
 @media(max-width:650px){.jk-hero-compact{padding:22px 0 23px}.jk-hero h1{font-size:1.75rem}.jk-trust{gap:10px 15px}.jk-board-section{padding:15px 0 24px}.jk-board-heading{align-items:flex-start;flex-direction:column;gap:7px}.jk-board-grid{grid-template-columns:1fr;gap:11px}.jk-board-column{min-height:225px}.jk-board-list{padding:7px 13px 4px 29px}.jk-board-list li{font-size:.82rem;padding:7px 0}.jk-online{padding-block:34px}.jk-online-inner{grid-template-columns:1fr;gap:24px}.jk-help-grid{gap:8px}.jk-help-grid button{padding:13px 10px}.jk-detail-grid{grid-template-columns:1fr}}
