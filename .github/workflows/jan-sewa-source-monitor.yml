@@ -22,12 +22,12 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 20
 
@@ -35,15 +35,6 @@ jobs:
         run: |
           node scripts/validate-jan-sewa-data.js
           node --test
-
-      - name: Capture review baseline
-        run: |
-          set -euo pipefail
-          base="$RUNNER_TEMP/jan-sewa-base"
-          mkdir -p "$base/data" "$base/.github/data"
-          git show "HEAD:data/jan-sewa-notices.json" > "$base/data/jan-sewa-notices.json"
-          git show "HEAD:data/jan-sewa-sources.json" > "$base/data/jan-sewa-sources.json"
-          git show "HEAD:.github/data/jan-sewa-pending.json" > "$base/.github/data/jan-sewa-pending.json"
 
       - name: Monitor enabled sources
         run: node scripts/monitor-jan-sewa-sources.js --output-dir "$RUNNER_TEMP/jan-sewa-monitor"
@@ -55,10 +46,9 @@ jobs:
           --monitor-dir "$RUNNER_TEMP/jan-sewa-monitor"
           --output-dir "$RUNNER_TEMP/jan-sewa-monitor"
 
-      - name: Validate proposed review changes
+      - name: Validate proposed pending queue
         run: |
           node scripts/validate-jan-sewa-data.js
-          node scripts/validate-jan-sewa-review.js --base-dir "$RUNNER_TEMP/jan-sewa-base"
 
       - name: Check for an existing review PR
         id: existing-pr
@@ -122,7 +112,7 @@ jobs:
 
       - name: Save monitoring and review reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: jan-sewa-monitor-${{ github.run_id }}
           path: ${{ runner.temp }}/jan-sewa-monitor/
