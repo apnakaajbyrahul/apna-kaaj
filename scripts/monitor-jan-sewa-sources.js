@@ -23,6 +23,42 @@ function insideDirectory(parent, candidate) {
   return relative === "" || (!relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative));
 }
 
+function resolveRealPath(directory) {
+  let current = path.resolve(directory);
+  const remainingSegments = [];
+
+  while (true) {
+    try {
+      const realCurrent = fs.realpathSync(current);
+      return path.resolve(realCurrent, ...remainingSegments.reverse());
+    } catch (error) {
+      if (error.code !== "ENOENT") {
+        throw new Error(`Unable to resolve filesystem path: ${directory}`, { cause: error });
+      }
+
+      try {
+        const stat = fs.lstatSync(current);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`Unable to resolve symlink: ${current}`);
+        }
+      } catch (statError) {
+        if (statError.code !== "ENOENT") {
+          throw new Error(`Unable to resolve filesystem path: ${directory}`, { cause: statError });
+        }
+      }
+
+      const parent = path.dirname(current);
+      if (parent === current) {
+        throw new Error(`Unable to resolve filesystem path: ${directory}`, { cause: error });
+      }
+      remainingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+const REAL_REPOSITORY_ROOT = resolveRealPath(REPOSITORY_ROOT);
+
 function ensureValidDatabase(database) {
   const errors = validateDatabase(database);
   if (errors.length) {
@@ -37,7 +73,9 @@ async function runMonitoring({
   now = () => new Date()
 } = {}) {
   const resolvedOutputDir = path.resolve(outputDir);
-  if (insideDirectory(REPOSITORY_ROOT, resolvedOutputDir)) {
+  const resolvedRealOutputDir = resolveRealPath(resolvedOutputDir);
+  if (insideDirectory(REPOSITORY_ROOT, resolvedOutputDir)
+    || insideDirectory(REAL_REPOSITORY_ROOT, resolvedRealOutputDir)) {
     throw new Error("Monitor output must be outside the repository so pending records cannot be published with the site.");
   }
 
