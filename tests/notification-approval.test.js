@@ -153,6 +153,15 @@ function prepare(workspace) {
   });
 }
 
+function assertRejectedPreparationPreservesPending(workspace, monitoredPending, errorPattern) {
+  const pendingFile = path.join(workspace.hiddenDataDir, "jan-sewa-pending.json");
+  const originalPending = fs.readFileSync(pendingFile, "utf8");
+  writeMonitorQueue(workspace, monitoredPending);
+
+  assert.throws(() => prepare(workspace), errorPattern);
+  assert.equal(fs.readFileSync(pendingFile, "utf8"), originalPending);
+}
+
 function createGitReviewBase(t, {
   basePublished = sourceDatabase.published,
   baseSources = sourceDatabase.sources,
@@ -271,6 +280,77 @@ test("existing pending discoveries are deduplicated and do not produce another P
   assert.equal(result.hasChanges, false);
   assert.equal(result.status, "no_changes");
   assert.equal(fs.existsSync(path.join(workspace.outputDir, "jan-sewa-review-pr-body.md")), false);
+});
+
+test("modified existing pending notices are rejected without changing the repository queue", t => {
+  const existing = pendingCandidate();
+  const workspace = createWorkspace(t, { pending: [existing] });
+
+  assertRejectedPreparationPreservesPending(
+    workspace,
+    [{ ...existing, title: "Modified existing pending notice" }],
+    /changed or removed/
+  );
+});
+
+test("removed existing pending notices are rejected without changing the repository queue", t => {
+  const existing = pendingCandidate();
+  const workspace = createWorkspace(t, { pending: [existing] });
+
+  assertRejectedPreparationPreservesPending(workspace, [], /changed or removed/);
+});
+
+test("duplicate notification IDs in monitoring output are rejected without changing the repository queue", t => {
+  const existing = pendingCandidate();
+  const workspace = createWorkspace(t);
+  const duplicateId = {
+    ...existing,
+    notificationUrl: "https://nta.ac.in/Download/Notice/test-candidate-duplicate-id.pdf"
+  };
+
+  assertRejectedPreparationPreservesPending(
+    workspace,
+    [existing, duplicateId],
+    /duplicates notification ID/
+  );
+});
+
+test("duplicate notification URLs in monitoring output are rejected without changing the repository queue", t => {
+  const existing = pendingCandidate();
+  const workspace = createWorkspace(t);
+  const duplicateUrl = {
+    ...existing,
+    id: "nta-test-pending-candidate-duplicate-url"
+  };
+
+  assertRejectedPreparationPreservesPending(
+    workspace,
+    [existing, duplicateUrl],
+    /duplicates another notification URL/
+  );
+});
+
+test("valid new discoveries are added while existing pending records remain unchanged", t => {
+  const existing = pendingCandidate();
+  const newDiscovery = {
+    ...pendingCandidate(),
+    id: "nta-test-new-pending-candidate",
+    title: "New test admit card notice",
+    notificationUrl: "https://nta.ac.in/Download/Notice/test-new-candidate.pdf"
+  };
+  const workspace = createWorkspace(t, { pending: [existing] });
+  writeMonitorQueue(workspace, [existing, newDiscovery]);
+
+  const result = prepare(workspace);
+  const privateQueue = JSON.parse(fs.readFileSync(
+    path.join(workspace.hiddenDataDir, "jan-sewa-pending.json"),
+    "utf8"
+  ));
+
+  assert.equal(result.hasChanges, true);
+  assert.equal(result.discoveryCount, 1);
+  assert.deepEqual(privateQueue.pending[0], existing);
+  assert.deepEqual(privateQueue.pending[1], newDiscovery);
 });
 
 test("invalid discoveries are rejected before PR preparation", t => {

@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const { ReadableStream } = require("node:stream/web");
 const test = require("node:test");
 const { readDatabase } = require("../scripts/validate-jan-sewa-data");
 const { NTA_ADAPTER_METHOD, NTA_ARCHIVE_URL } = require("../scripts/jan-sewa-source-adapters");
@@ -72,15 +73,46 @@ function createWorkspace(t, { published = [], pending = [], enableNta = false } 
 function archiveResponse({
   title = "Release of Admit Card for Example Test",
   href = "/Download/Notice/example.pdf",
-  contentType = "text/html"
+  contentType = "text/html",
+  contentLength = null,
+  body,
+  html
 } = {}) {
-  const html = `<table id="tbl"><thead><tr><th>#</th><th>Notice Title</th><th>Attachement</th></tr></thead><tbody><tr><td>1</td><td><content>${title}</content></td><td><a href="${href}">Read More</a></td></tr></tbody></table>`;
+  const responseHtml = html ?? `<table id="tbl"><thead><tr><th>#</th><th>Notice Title</th><th>Attachement</th></tr></thead><tbody><tr><td>1</td><td><content>${title}</content></td><td><a href="${href}">Read More</a></td></tr></tbody></table>`;
+  const readableBody = body === undefined
+    ? new ReadableStream({
+      start(controller) {
+        controller.enqueue(Buffer.from(responseHtml));
+        controller.close();
+      }
+    })
+    : body;
   return {
     ok: true,
     status: 200,
-    headers: { get: name => name === "content-type" ? contentType : null },
-    text: async () => html
+    headers: {
+      get: name => name === "content-type"
+        ? contentType
+        : name === "content-length"
+          ? contentLength
+          : null
+    },
+    body: readableBody
   };
+}
+
+function oversizedReadableStream(onCancel) {
+  let pulled = false;
+  return new ReadableStream({
+    pull(controller) {
+      if (pulled) return;
+      pulled = true;
+      controller.enqueue(Buffer.alloc(3 * 1024 * 1024 + 1));
+    },
+    cancel() {
+      if (onCancel) onCancel();
+    }
+  });
 }
 
 function mockFetch(response) {
@@ -92,6 +124,60 @@ function mockFetch(response) {
 }
 
 const fixedNow = () => new Date("2026-12-10T09:30:00.000Z");
+
+test("output directories directly inside the repository are rejected", async t => {
+  const workspace = createWorkspace(t);
+  const repositoryOutputDir = path.join(__dirname, "..", "repository-output");
+
+  await assert.rejects(
+    runMonitoring({
+      ...workspace,
+      outputDir: repositoryOutputDir,
+      fetchImpl: async () => { throw new Error("Disabled source was fetched."); },
+      now: fixedNow
+    }),
+    /outside the repository/
+  );
+});
+
+test("output directories reached through a symlink into the repository are rejected", async t => {
+  const workspace = createWorkspace(t);
+  const repositoryRoot = path.resolve(__dirname, "..");
+  const repositoryLink = path.join(workspace.root, "repository-link");
+  try {
+    fs.symlinkSync(repositoryRoot, repositoryLink, process.platform === "win32" ? "junction" : "dir");
+  } catch (error) {
+    if (error.code === "EPERM" || error.code === "EACCES") {
+      t.skip("The operating system denied symlink creation.");
+      return;
+    }
+    throw error;
+  }
+
+  await assert.rejects(
+    runMonitoring({
+      ...workspace,
+      outputDir: path.join(repositoryLink, "repository-output"),
+      fetchImpl: async () => { throw new Error("Disabled source was fetched."); },
+      now: fixedNow
+    }),
+    /outside the repository/
+  );
+});
+
+test("a normal non-existent temporary output directory remains accepted", async t => {
+  const workspace = createWorkspace(t);
+  const outputDir = path.join(workspace.root, "missing", "output");
+  const result = await runMonitoring({
+    ...workspace,
+    outputDir,
+    fetchImpl: async () => { throw new Error("Disabled source was fetched."); },
+    now: fixedNow
+  });
+
+  assert.equal(result.outputDir, outputDir);
+  assert.equal(fs.existsSync(path.join(outputDir, "jan-sewa-monitoring-report.json")), true);
+});
 
 test("the adapter discovers a source-listed notice as pending without inventing its publication date", async t => {
   const workspace = createWorkspace(t, { enableNta: true });
@@ -154,6 +240,27 @@ test("non-official or malformed notice URLs are rejected and reported", async t 
   assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /unsupported notice URL/i);
 });
 
+test("notice URLs with embedded credentials are rejected and reported", async t => {
+  const credentialUrls = [
+    "https://user@nta.ac.in/Download/Notice/example.pdf",
+    "https://:password@nta.ac.in/Download/Notice/example.pdf",
+    "https://user:password@nta.ac.in/Download/Notice/example.pdf"
+  ];
+
+  for (const href of credentialUrls) {
+    const workspace = createWorkspace(t, { enableNta: true });
+    const result = await runMonitoring({
+      ...workspace,
+      fetchImpl: mockFetch(archiveResponse({ href })),
+      now: fixedNow
+    });
+
+    assert.equal(result.pending.length, 0);
+    assert.equal(result.report.sources.find(source => source.sourceId === "nta").monitoringStatus, "error");
+    assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /unsupported notice URL/i);
+  }
+});
+
 test("notice URLs already in the pending queue are counted as duplicates", async t => {
   const pendingNotice = {
     ...publishedFixture,
@@ -178,16 +285,83 @@ test("unsupported archive formats fail safely instead of producing notices", asy
   const workspace = createWorkspace(t, { enableNta: true });
   const result = await runMonitoring({
     ...workspace,
-    fetchImpl: mockFetch({
-      ...archiveResponse(),
-      text: async () => "<html><body>Maintenance page</body></html>"
-    }),
+    fetchImpl: mockFetch(archiveResponse({ html: "<html><body>Maintenance page</body></html>" })),
     now: fixedNow
   });
 
   assert.equal(result.pending.length, 0);
   assert.equal(result.report.sources.find(source => source.sourceId === "nta").monitoringStatus, "error");
   assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /unsupported NTA archive format/i);
+});
+
+test("streamed oversized responses are rejected without relying on Content-Length", async t => {
+  const existing = {
+    ...publishedFixture,
+    status: "pending",
+    verificationStatus: "pending",
+    verifiedAt: null
+  };
+
+  for (const contentLength of [null, "1"]) {
+    const workspace = createWorkspace(t, { pending: [existing], enableNta: true });
+    const result = await runMonitoring({
+      ...workspace,
+      fetchImpl: mockFetch(archiveResponse({
+        contentLength,
+        body: oversizedReadableStream()
+      })),
+      now: fixedNow
+    });
+
+    assert.equal(result.pending.length, 1);
+    assert.equal(result.pending[0].id, existing.id);
+    assert.equal(result.report.sources.find(source => source.sourceId === "nta").monitoringStatus, "error");
+    assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /3 MiB size limit/i);
+  }
+});
+
+test("an oversized stream is cancelled and is not parsed", async t => {
+  let cancelled = false;
+  const workspace = createWorkspace(t, { enableNta: true });
+  const result = await runMonitoring({
+    ...workspace,
+    fetchImpl: mockFetch(archiveResponse({
+      body: oversizedReadableStream(() => { cancelled = true; })
+    })),
+    now: fixedNow
+  });
+
+  assert.equal(cancelled, true);
+  assert.equal(result.pending.length, 0);
+  assert.equal(result.report.sources.find(source => source.sourceId === "nta").monitoringStatus, "error");
+  assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /3 MiB size limit/i);
+});
+
+test("responses without a usable readable body fail safely", async t => {
+  const existing = {
+    ...publishedFixture,
+    status: "pending",
+    verificationStatus: "pending",
+    verifiedAt: null
+  };
+  const unusableBodies = [
+    null,
+    { getReader() { throw new Error("Reader unavailable."); } }
+  ];
+
+  for (const body of unusableBodies) {
+    const workspace = createWorkspace(t, { pending: [existing], enableNta: true });
+    const result = await runMonitoring({
+      ...workspace,
+      fetchImpl: mockFetch(archiveResponse({ body })),
+      now: fixedNow
+    });
+
+    assert.equal(result.pending.length, 1);
+    assert.equal(result.pending[0].id, existing.id);
+    assert.equal(result.report.sources.find(source => source.sourceId === "nta").monitoringStatus, "error");
+    assert.match(result.report.sources.find(source => source.sourceId === "nta").errors[0], /usable readable body/i);
+  }
 });
 
 test("uncertain categories are not added as notification records", async t => {

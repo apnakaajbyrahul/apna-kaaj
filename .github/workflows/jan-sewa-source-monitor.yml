@@ -37,6 +37,7 @@ jobs:
           node --test
 
       - name: Monitor enabled sources
+        id: monitor
         run: node scripts/monitor-jan-sewa-sources.js --output-dir "$RUNNER_TEMP/jan-sewa-monitor"
 
       - name: Prepare review PR
@@ -118,3 +119,23 @@ jobs:
           path: ${{ runner.temp }}/jan-sewa-monitor/
           if-no-files-found: warn
           retention-days: 30
+
+      - name: Fail when source monitoring reports errors
+        if: always() && steps.monitor.outcome == 'success'
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/jan-sewa-monitor/jan-sewa-monitoring-report.json"
+          if ! errors="$(jq -er '
+            .summary.errors
+            | select(type == "number" and . >= 0 and floor == .)
+            | floor
+            | tostring
+          ' "$report")"; then
+            echo "::error::Monitoring report is missing or malformed; .summary.errors must be a non-negative integer."
+            exit 1
+          fi
+          if [[ "$errors" != "0" ]]; then
+            echo "::error::Source monitoring reported $errors error(s)."
+            exit 1
+          fi
+          echo "Source monitoring reported zero errors."

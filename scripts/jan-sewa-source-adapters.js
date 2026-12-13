@@ -66,6 +66,8 @@ function normalizedNoticeUrl(value, sourceUrl) {
   }
 
   if (url.protocol !== "https:"
+    || url.username !== ""
+    || url.password !== ""
     || url.origin !== "https://nta.ac.in"
     || !/^\/Download\/Notice\//i.test(url.pathname)
     || !/\.pdf$/i.test(url.pathname)) {
@@ -73,6 +75,60 @@ function normalizedNoticeUrl(value, sourceUrl) {
   }
   url.hash = "";
   return url.href;
+}
+
+async function readNtaArchiveBody(response) {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    throw new Error("NTA archive response did not provide a usable readable body.");
+  }
+
+  let reader;
+  try {
+    reader = response.body.getReader();
+  } catch {
+    throw new Error("NTA archive response did not provide a usable readable body.");
+  }
+  if (!reader || typeof reader.read !== "function" || typeof reader.releaseLock !== "function") {
+    throw new Error("NTA archive response did not provide a usable readable body.");
+  }
+
+  const chunks = [];
+  let accumulatedBytes = 0;
+  let readError;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        throw new Error("NTA archive response body contained invalid data.");
+      }
+
+      const nextByteLength = accumulatedBytes + value.byteLength;
+      if (nextByteLength > MAX_ARCHIVE_BYTES) {
+        const sizeError = new Error("NTA archive response exceeded the 3 MiB size limit.");
+        try {
+          await reader.cancel();
+        } catch {
+          // Preserve the size-limit error if cancellation also fails.
+        }
+        throw sizeError;
+      }
+
+      chunks.push(value);
+      accumulatedBytes = nextByteLength;
+    }
+  } catch (error) {
+    readError = error;
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch (error) {
+      if (!readError) readError = error;
+    }
+  }
+
+  if (readError) throw readError;
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 function parseNtaArchive(html, source, discoveredAt) {
@@ -178,10 +234,7 @@ async function fetchNtaNotices(source, { fetchImpl = globalThis.fetch, discovere
     if (Number.isFinite(contentLength) && contentLength > MAX_ARCHIVE_BYTES) {
       throw new Error("NTA archive response exceeded the 3 MiB size limit.");
     }
-    const html = await response.text();
-    if (Buffer.byteLength(html, "utf8") > MAX_ARCHIVE_BYTES) {
-      throw new Error("NTA archive response exceeded the 3 MiB size limit.");
-    }
+    const html = await readNtaArchiveBody(response);
     return parseNtaArchive(html, source, discoveredAt);
   } finally {
     clearTimeout(timeout);
