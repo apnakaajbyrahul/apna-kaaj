@@ -43,6 +43,51 @@ function pendingCandidate() {
   };
 }
 
+function originalUpscPendingCandidates() {
+  return [
+    {
+      id: "upsc-nda-na-i-2027",
+      category: "latest-jobs",
+      title: "UPSC National Defence Academy and Naval Academy Examination (I), 2027",
+      summary: "The examination is scheduled for 11 April 2027. Applications must be submitted by 22 December 2026, 6 PM.",
+      department: "Union Public Service Commission",
+      sourceId: "upsc",
+      sourceName: "Union Public Service Commission",
+      officialUrl: "https://www.upsc.gov.in/",
+      notificationUrl: "https://upsc.gov.in/uploads/2026/09/Notif-NDANA-I-27-Engl-02122027.pdf",
+      applyUrl: "https://upsconline.nic.in/",
+      publishedAt: "2026-12-02",
+      startDate: "2026-12-02",
+      lastDate: "2026-12-22",
+      verificationStatus: "pending",
+      verifiedAt: null,
+      updatedAt: "2026-12-13",
+      lifecycleStatus: "active",
+      status: "pending"
+    },
+    {
+      id: "upsc-cds-i-2027",
+      category: "latest-jobs",
+      title: "UPSC Combined Defence Services Examination (I), 2027",
+      summary: "The examination is scheduled for 11 April 2027. Applications must be submitted by 22 December 2026, 6 PM.",
+      department: "Union Public Service Commission",
+      sourceId: "upsc",
+      sourceName: "Union Public Service Commission",
+      officialUrl: "https://www.upsc.gov.in/",
+      notificationUrl: "https://upsc.gov.in/uploads/2026/09/Notif-CDSE-I-27-Engl-02122027.pdf",
+      applyUrl: "https://upsconline.nic.in/",
+      publishedAt: "2026-12-02",
+      startDate: "2026-12-02",
+      lastDate: "2026-12-22",
+      verificationStatus: "pending",
+      verifiedAt: null,
+      updatedAt: "2026-12-13",
+      lifecycleStatus: "active",
+      status: "pending"
+    }
+  ];
+}
+
 function approvedEvent(notice, pullRequestNumber = 1) {
   return {
     eventId: `approved:${notice.id}`,
@@ -421,6 +466,14 @@ test("a simulated merge of a manually promoted notice updates the published JSON
 test("a missing published feed in the base commit uses the empty schema", t => {
   const workspace = createGitReviewBase(t, {
     basePublished: null,
+    baseHistory: { schemaVersion: 1, events: [] },
+    basePending: {
+      ...sourceDatabase.pending,
+      pending: [
+        ...originalUpscPendingCandidates(),
+        ...sourceDatabase.pending.pending
+      ]
+    },
     prPublished: sourceDatabase.published
   });
   loadBaseNotificationData({
@@ -436,7 +489,7 @@ test("a missing published feed in the base commit uses the empty schema", t => {
     lastReviewed: null,
     notices: []
   });
-  assert.deepEqual(validateReview(baseDatabase, currentDatabase, 1), []);
+  assert.deepEqual(validateReview(baseDatabase, currentDatabase, 6), []);
 });
 
 test("an existing published feed is loaded from the base commit", t => {

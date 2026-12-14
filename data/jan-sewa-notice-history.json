@@ -9,6 +9,7 @@
       "effectiveAt": "2026-12-14",
       "reason": "Human-reviewed and approved from the official notice.",
       "evidenceUrl": "https://upsc.gov.in/uploads/2026/09/Notif-NDANA-I-27-Engl-02122027.pdf",
+      "pullRequestNumber": 6,
       "before": null,
       "after": {
         "id": "upsc-nda-na-i-2027",
@@ -41,6 +42,7 @@
       "effectiveAt": "2026-12-14",
       "reason": "Human-reviewed and approved from the official notice.",
       "evidenceUrl": "https://upsc.gov.in/uploads/2026/09/Notif-CDSE-I-27-Engl-02122027.pdf",
+      "pullRequestNumber": 6,
       "before": null,
       "after": {
         "id": "upsc-cds-i-2027",
