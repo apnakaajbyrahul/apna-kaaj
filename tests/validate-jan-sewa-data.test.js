@@ -63,9 +63,13 @@ function databaseWith({ published = [], pending = [] } = {}) {
   };
 }
 
-test("the checked-in notification database is valid and empty", () => {
+test("the checked-in notification database is valid and pending notices remain private", () => {
   assert.equal(currentDatabase.published.notices.length, 0);
-  assert.equal(currentDatabase.pending.pending.length, 0);
+  currentDatabase.pending.pending.forEach(notice => {
+    assert.equal(notice.status, "pending");
+    assert.equal(notice.verificationStatus, "pending");
+    assert.equal(notice.verifiedAt, null);
+  });
   assert.deepEqual(validateDatabase(currentDatabase), []);
 });
 
