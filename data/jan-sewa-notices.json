@@ -1,5 +1,50 @@
 {
   "schemaVersion": 3,
   "lastReviewed": null,
-  "notices": []
+  "notices": [
+    {
+      "id": "upsc-nda-na-i-2027",
+      "category": "latest-jobs",
+      "title": "UPSC National Defence Academy and Naval Academy Examination (I), 2027",
+      "summary": "The examination is scheduled for 11 April 2027. Applications must be submitted by 22 December 2026, 6 PM.",
+      "department": "Union Public Service Commission",
+      "sourceId": "upsc",
+      "sourceName": "Union Public Service Commission",
+      "officialUrl": "https://www.upsc.gov.in/",
+      "notificationUrl": "https://upsc.gov.in/uploads/2026/09/Notif-NDANA-I-27-Engl-02122027.pdf",
+      "applyUrl": "https://upsconline.nic.in/",
+      "publishedAt": "2026-12-02",
+      "startDate": "2026-12-02",
+      "lastDate": "2026-12-22",
+      "verificationStatus": "approved",
+      "verifiedAt": "2026-12-14",
+      "updatedAt": "2026-12-14",
+      "lifecycleStatus": "active",
+      "status": "published",
+      "revision": 1,
+      "hasCorrections": false
+    },
+    {
+      "id": "upsc-cds-i-2027",
+      "category": "latest-jobs",
+      "title": "UPSC Combined Defence Services Examination (I), 2027",
+      "summary": "The examination is scheduled for 11 April 2027. Applications must be submitted by 22 December 2026, 6 PM.",
+      "department": "Union Public Service Commission",
+      "sourceId": "upsc",
+      "sourceName": "Union Public Service Commission",
+      "officialUrl": "https://www.upsc.gov.in/",
+      "notificationUrl": "https://upsc.gov.in/uploads/2026/09/Notif-CDSE-I-27-Engl-02122027.pdf",
+      "applyUrl": "https://upsconline.nic.in/",
+      "publishedAt": "2026-12-02",
+      "startDate": "2026-12-02",
+      "lastDate": "2026-12-22",
+      "verificationStatus": "approved",
+      "verifiedAt": "2026-12-14",
+      "updatedAt": "2026-12-14",
+      "lifecycleStatus": "active",
+      "status": "published",
+      "revision": 1,
+      "hasCorrections": false
+    }
+  ]
 }

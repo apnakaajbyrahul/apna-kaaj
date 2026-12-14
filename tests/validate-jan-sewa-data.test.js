@@ -64,7 +64,7 @@ function databaseWith({ published = [], pending = [] } = {}) {
 }
 
 test("the checked-in notification database is valid and pending notices remain private", () => {
-  assert.equal(currentDatabase.published.notices.length, 0);
+  assert.equal(currentDatabase.published.notices.length, 2);
   currentDatabase.pending.pending.forEach(notice => {
     assert.equal(notice.status, "pending");
     assert.equal(notice.verificationStatus, "pending");
